@@ -25,6 +25,8 @@ import {
   UnionBoundary
 } from '../types';
 
+import { fetchGoogleSheetData } from './googleSheets';
+
 const DB_NAME = 'PlantationSubmissionDB';
 const DB_VERSION = 2;
 
@@ -349,10 +351,9 @@ class IndexedDBService {
       } as Notification);
     }
 
-    // 6. Seed Real Submissions from App_Entry sheet (single plant, 5 plants, and orchard)
+    // 6. Seed Real Submissions from Google Sheets or fallback to local seed data
     const submissions = await this.getAllItems<Submission>(STORE_SUBMISSIONS);
     if (submissions.length < 10) {
-      // Clear old entries if any
       const tx = this.db!.transaction(STORE_SUBMISSIONS, 'readwrite');
       const store = tx.objectStore(STORE_SUBMISSIONS);
       await new Promise<void>((resolve, reject) => {
@@ -361,51 +362,17 @@ class IndexedDBService {
         req.onerror = () => reject(req.error);
       });
 
-      const { generate300RealData } = await import('./realDataSeed');
-      const initialSubmissions = generate300RealData();
+      const sheetData = await fetchGoogleSheetData();
+      let initialSubmissions: Submission[];
+      if (sheetData.length > 0) {
+        initialSubmissions = sheetData;
+      } else {
+        const { generate300RealData } = await import('./realDataSeed');
+        initialSubmissions = generate300RealData();
+      }
       for (const sub of initialSubmissions) {
         await this.saveItem(STORE_SUBMISSIONS, sub);
       }
-    }
-  }
-
-  public async syncAllToFirebase(): Promise<{ success: boolean; count: number; error?: string }> {
-    try {
-      const { db } = await import('./firebase');
-      const { doc, setDoc } = await import('firebase/firestore');
-
-      const syncMapping = [
-        { store: STORE_USERS, coll: 'users', key: 'user_id' },
-        { store: STORE_SPECIES, coll: 'species', key: 'species_id' },
-        { store: STORE_GEOFENCES, coll: 'geofences', key: 'geofence_id' },
-        { store: STORE_PLANT_PHOTOS, coll: 'plant_photos', key: 'photo_id' },
-        { store: STORE_VALIDATION_TASKS, coll: 'validation_tasks', key: 'task_id' },
-        { store: STORE_INSPECTIONS, coll: 'inspections', key: 'inspection_id' },
-        { store: STORE_NDVI_HISTORY, coll: 'ndvi_history', key: 'history_id' },
-        { store: STORE_CARBON_HISTORY, coll: 'carbon_history', key: 'history_id' },
-        { store: STORE_NOTIFICATIONS, coll: 'notifications', key: 'notification_id' },
-        { store: STORE_AUDIT_LOGS, coll: 'audit_logs', key: 'log_id' },
-        { store: STORE_SUBMISSIONS, coll: 'submissions', key: 'submission_id' }
-      ];
-
-      let totalCount = 0;
-      for (const map of syncMapping) {
-        const items = await this.getAllItems<any>(map.store);
-        for (const item of items) {
-          const docId = item[map.key];
-          if (docId) {
-            // Clean undefined fields or nested maps for firestore compatibility
-            const cleanItem = JSON.parse(JSON.stringify(item));
-            await setDoc(doc(db, map.coll, docId), cleanItem);
-            totalCount++;
-          }
-        }
-      }
-
-      return { success: true, count: totalCount };
-    } catch (err: any) {
-      console.error('Firebase sync error:', err);
-      return { success: false, count: 0, error: err.message };
     }
   }
 }
